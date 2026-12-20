@@ -3,7 +3,7 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const { WebSocketServer } = require('ws');
 const { performance } = require('perf_hooks'); // 구버전 Node에서도 동작하도록
 const PORT = process.env.PORT || 3000;
-const W = 30, H = 30, MAXP = 50, MINPOP = 8, TICK = 40, SEND = 2, SPD = 2.5, BSPD = 7, R = 0.34, BELT = 2;
+const W = 30, H = 30, MAXP = 50, MINPOP = 16, TICK = 40, SEND = 2, SPD = 2.5, BSPD = 7, R = 0.34, BELT = 2;
 const PUB = path.join(__dirname, 'public');
 const DV = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 위, 오른쪽, 아래, 왼쪽
 const COLORS = ['#e53935', '#1e88e5', '#43a047', '#fb8c00', '#8e24aa', '#00acc1', '#ec407a', '#7cb342'];
@@ -25,33 +25,60 @@ const srv = http.createServer((q, r) => {
   } catch { r.writeHead(400); r.end(); }
 });
 
-// 맵: 0 바닥, 1 선물, 2 사탕, 3 나무(테두리 포함). 짧은 벽(줄)을 많이 세워 미로처럼 만들고, 가장 큰 열린 구역만 남긴 뒤 바닥 기믹을 깔아줌.
-// 바닥(fl): 1 얼음판, 2~5 컨베이어(위·오른쪽·아래·왼쪽), 6·7 순간이동 패드(쌍)
+// 맵: 0 바닥, 1 선물, 2 사탕, 3 나무. 봄버맨처럼 나무 기둥을 격자로 세우고, 그 사이에 짧은 블록(1~2칸)을 흩뿌려 촘촘한 미로를 만듦.
+// 가장 큰 열린 구역만 남기고 바닥 기믹을 깔아줌. 바닥(fl): 1 얼음판, 2~5 컨베이어(위·오른쪽·아래·왼쪽), 6·7 순간이동 패드(쌍)
 function genMap(tries = 0) {
   const t = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (x === 0 || y === 0 || x === W - 1 || y === H - 1) t[y * W + x] = 3;
-  for (let i = 0, n = Math.floor(W * H / 11.5); i < n; i++) {
-    const k = 1 + ri(3), len = 2 + ri(4), hor = Math.random() < .5, x = 1 + ri(W - 2), y = 1 + ri(H - 2);
-    for (let j = 0; j < len; j++) { const cx = hor ? x + j : x, cy = hor ? y : y + j; if (cx > 0 && cy > 0 && cx < W - 1 && cy < H - 1) t[cy * W + cx] = k; }
+  for (let y = 2; y < H - 1; y += 2) for (let x = 2; x < W - 1; x += 2) t[y * W + x] = 3; // 고정 기둥
+  for (let i = 0, n = Math.floor(W * H / 7); i < n; i++) {
+    const k = 1 + ri(3), len = 1 + ri(2), hor = Math.random() < .5, x = 1 + ri(W - 2), y = 1 + ri(H - 2);
+    for (let j = 0; j < len; j++) { const cx = hor ? x + j : x, cy = hor ? y : y + j; if (cx > 0 && cy > 0 && cx < W - 1 && cy < H - 1 && !t[cy * W + cx]) t[cy * W + cx] = k; }
   }
-  for (let i = 0, n = Math.floor(W * H * .03); i < n; i++) t[(1 + ri(H - 2)) * W + 1 + ri(W - 2)] = 1 + ri(3);
-  const comp = new Uint8Array(W * H); let best = [];
-  for (let s = 0; s < W * H; s++) {
-    if (t[s] || comp[s]) continue;
-    const st = [s], cells = []; comp[s] = 1;
-    while (st.length) { const c = st.pop(); cells.push(c); for (const n of [c - 1, c + 1, c - W, c + W]) if (n >= 0 && n < W * H && !t[n] && !comp[n]) { comp[n] = 1; st.push(n); } }
-    if (cells.length > best.length) best = cells;
+  const pil = (x, y) => x % 2 === 0 && y % 2 === 0; // 기둥 위치
+  let best = [], ok;
+  for (let pass = 0; pass < 5; pass++) { // 긴 장애물 끊기 → 가장 큰 열린 구역 찾기 → 떨어진 구석 메우기 (메운 곳이 다시 길어지지 않게 3번 반복)
+    for (const hz of [true, false]) for (let a = 1; a < (hz ? H : W) - 1; a++) {
+      let run = 0; // 장애물이 5칸 넘게 이어지면 중간을 뚫어 줌 (기둥은 그대로)
+      for (let b = 1; b < (hz ? W : H) - 1; b++) {
+        const x = hz ? b : a, y = hz ? a : b;
+        if (t[y * W + x]) { if (++run > 4) { const cx = pil(x, y) ? (hz ? x - 1 : x) : x, cy = pil(x, y) ? (hz ? y : y - 1) : y; t[cy * W + cx] = 0; run = 0; } } else run = 0;
+      }
+    }
+    if (pass === 4) break; // 마지막 회차는 끊기만 함 (메우지 않음)
+    const comp = new Int16Array(W * H), comps = [];
+    for (let s = 0; s < W * H; s++) {
+      if (t[s] || comp[s]) continue;
+      const id = comps.length + 1, st = [s], cells = []; comp[s] = id;
+      while (st.length) { const c = st.pop(); cells.push(c); for (const n of [c - 1, c + 1, c - W, c + W]) if (n >= 0 && n < W * H && !t[n] && !comp[n]) { comp[n] = id; st.push(n); } }
+      comps.push(cells);
+    }
+    let bi = 0; comps.forEach((c, i) => { if (c.length > comps[bi].length) bi = i; });
+    best = comps[bi]; ok = new Uint8Array(W * H); for (const c of best) ok[c] = 1;
+    comps.forEach((cells, i) => { // 떨어진 구역: 크면 벽 한 칸을 뚫어 이어주고, 작거나 못 이으면 메움 (큰 덩어리가 생겨 장애물이 길어지는 것을 방지)
+      if (i === bi) return; let opened = false;
+      if (cells.length > 3) for (const c of cells) {
+        for (const n of [c - 1, c + 1, c - W, c + W]) {
+          const nx = n % W, ny = (n / W) | 0;
+          if (!t[n] || pil(nx, ny) || nx < 1 || ny < 1 || nx > W - 2 || ny > H - 2) continue;
+          if ([n - 1, n + 1, n - W, n + W].some(m => m >= 0 && m < W * H && comp[m] === bi + 1)) { t[n] = 0; opened = true; break; }
+        }
+        if (opened) break;
+      }
+      if (!opened) for (const c of cells) t[c] = 1;
+    });
   }
-  const ok = new Uint8Array(W * H); for (const c of best) ok[c] = 1;
-  for (let i = 0; i < W * H; i++) if (!t[i] && !ok[i]) t[i] = 1; // 떨어진 작은 구석은 선물로 메움
   let bl = 0; for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) if (t[y * W + x]) bl++;
-  const fr = bl / ((W - 2) * (H - 2)); if ((fr < .32 || fr > .4) && tries < 40) return genMap(tries + 1); // 장애물 비율이 너무 들쭉날쭉하면 다시 만듦
+  const fr = bl / ((W - 2) * (H - 2)); if ((fr < .36 || fr > .47) && tries < 60) return genMap(tries + 1); // 장애물 비율이 들쭉날쭉하면 다시 만듦
   const fl = new Uint8Array(W * H), tp = {};
   const put = (x, y, v) => { const c = y * W + x; if (x > 0 && y > 0 && x < W - 1 && y < H - 1 && ok[c] && !fl[c]) { fl[c] = v; return true; } return false; };
-  for (let i = 0; i < 5; i++) { const w = 2 + ri(3), h = 2 + ri(2), x = 1 + ri(W - 2), y = 1 + ri(H - 2); for (let a = 0; a < w; a++) for (let b = 0; b < h; b++) put(x + a, y + b, 1); }
-  for (let i = 0; i < 5; i++) { const d = ri(4), len = 3 + ri(3); let x = 1 + ri(W - 2), y = 1 + ri(H - 2); for (let j = 0; j < len; j++) { put(x, y, 2 + d); x += DV[d][0]; y += DV[d][1]; } }
+  for (let i = 0; i < 10; i++) { const w = 2 + ri(3), h = 2 + ri(2), x = 1 + ri(W - 2), y = 1 + ri(H - 2); for (let a = 0; a < w; a++) for (let b = 0; b < h; b++) put(x + a, y + b, 1); }
+  for (let i = 0; i < 6; i++) { // 컨베이어는 기둥 사이 통로(홀수 줄)를 따라 깜
+    const d = ri(4), hz = d === 1 || d === 3, len = 3 + ri(3); let x = hz ? 1 + ri(W - 2) : 1 + 2 * ri(14), y = hz ? 1 + 2 * ri(14) : 1 + ri(H - 2);
+    for (let j = 0; j < len; j++) { put(x, y, 2 + d); x += DV[d][0]; y += DV[d][1]; }
+  }
   for (let k = 0; k < 2; k++) {
-    for (let tries = 0; tries < 300; tries++) {
+    for (let tries2 = 0; tries2 < 300; tries2++) {
       const a = best[ri(best.length)], b = best[ri(best.length)];
       if (fl[a] || fl[b] || Math.hypot(a % W - b % W, (a / W | 0) - (b / W | 0)) < 10) continue;
       fl[a] = fl[b] = 6 + k; tp[a] = b; tp[b] = a; break;
@@ -61,7 +88,7 @@ function genMap(tries = 0) {
 }
 
 const priv = new Map(); // 비공개 방 (방 코드 → 방)
-const mk = (name, bot) => ({ id: nid++, name, bot, ws: null, color: COLORS[ri(8)], hat: ri(4), x: 0, y: 0, dir: 2, d: -1, score: 0, inv: 0, bs: [], fx: [0, 0, 0, 0, 0, 0, 0], vx: 0, vy: 0, tpc: 0, ch: 0, fire: false, ai: { t: 0 } });
+const mk = (name, bot) => ({ id: nid++, name, bot, ws: null, color: COLORS[ri(8)], hat: ri(4), x: 0, y: 0, fa: Math.PI / 2, ix: 0, iy: 0, score: 0, inv: 0, bs: [], fx: [0, 0, 0, 0, 0, 0, 0], vx: 0, vy: 0, tpc: 0, ch: 0, fire: false, ai: { t: 0 } });
 
 class Room {
   constructor(pv) {
@@ -84,7 +111,7 @@ class Room {
     this.bcast({ t: 'r', p: [...this.ps.values()].map(p => [p.id, p.name, p.color, p.bot ? 1 : 0, p.hat]) });
   }
   bcast(o) { const s = JSON.stringify(o); for (const p of this.ps.values()) if (p.ws && p.ws.readyState === 1) p.ws.send(s); }
-  goal() { return Math.max(3, this.target || this.ps.size * 3); } // 목표 점수: 직접 정했으면 그 값, 아니면 현재 방 인원 × 3
+  goal() { return Math.max(3, this.target || 30); } // 목표 점수: 비공개 방에서 직접 정했으면 그 값, 아니면 30점
   endGame(w) { // 목표 달성 → 게임 종료, 12초 동안 스코어보드를 보여주고 새 게임 시작
     this.state = 'over'; this.overT = 12;
     const rows = [...this.ps.values()].sort((a, b) => b.score - a.score || a.id - b.id).map(p => [p.id, p.name, p.score, p.bot ? 1 : 0, p.color, p.hat]);
@@ -92,21 +119,21 @@ class Room {
   }
   resetGame() {
     this.state = 'play'; this.overMsg = null; this.items = []; this.it = 3;
-    for (const p of this.ps.values()) { p.score = 0; p.d = -1; this.spawnP(p); }
+    for (const p of this.ps.values()) { p.score = 0; p.ix = p.iy = 0; this.spawnP(p); }
     this.bcast({ t: 'new' });
   }
   snap() {
     const P = [], B = [];
     for (const p of this.ps.values()) {
-      P.push([p.id, r2(p.x), r2(p.y), p.dir, p.inv > 0 ? 1 : 0, p.score, p.fx.reduce((m, v, i) => m | (v > 0 ? 1 << i : 0), 0)]);
-      for (const b of p.bs) B.push([r2(b.x), r2(b.y), p.id, b.dir, b.big ? 1 : 0]);
+      P.push([p.id, r2(p.x), r2(p.y), r2(p.fa), p.inv > 0 ? 1 : 0, p.score, p.fx.reduce((m, v, i) => m | (v > 0 ? 1 << i : 0), 0)]);
+      for (const b of p.bs) B.push([r2(b.x), r2(b.y), p.id, Math.round(Math.atan2(b.dy, b.dx) * 1000) / 1000, b.big ? 1 : 0]);
     }
     this.bcast({ t: 's', p: P, b: B, i: this.items.map(i => [i.id, i.x, i.y, i.k]), e: this.ev, g: this.goal() }); this.ev = [];
   }
   max(p) { return p.fx[3] > 0 ? 2 : 1; }
   release(p) { // 짧게 누르면 3칸, 최대 충전(1.5초)이면 8칸 (+사거리 아이템 3칸)
     if (p.bs.length >= this.max(p)) { p.fire = false; return; } const c = p.ch;
-    p.bs.push({ x: p.x, y: p.y, dir: p.dir, left: (c < .25 ? 3 : 3 + Math.min(c, 1.5) / 1.5 * 5) + (p.fx[1] > 0 ? 3 : 0), big: p.fx[4] > 0 });
+    p.bs.push({ x: p.x, y: p.y, dx: Math.cos(p.fa), dy: Math.sin(p.fa), left: (c < .25 ? 3 : 3 + Math.min(c, 1.5) / 1.5 * 5) + (p.fx[1] > 0 ? 3 : 0), big: p.fx[4] > 0 });
     p.ch = 0; p.fire = false;
   }
   kill(k, v) {
@@ -115,27 +142,26 @@ class Room {
     this.ev.push(['hit', r2(v.x), r2(v.y), v.id]); this.spawnP(v);
     if (k.score >= this.goal()) this.endGame(k);
   }
-  clear(p, q, vert) { // 둘 사이에 장애물이 없는지
-    const n = Math.ceil(vert ? Math.abs(q.y - p.y) : Math.abs(q.x - p.x)) * 2;
+  clear(p, q) { // 둘 사이에 장애물이 없는지 (직선)
+    const n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) * 3);
     for (let i = 1; i < n; i++) { const k = i / n; if (this.solid(p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k)) return false; }
     return true;
   }
   ai(p, dt) {
-    const a = p.ai; a.t -= dt; if (a.t > 0) return; a.t = .25 + Math.random() * .4;
-    const stuck = p.d >= 0 && a.px !== undefined && Math.hypot(p.x - a.px, p.y - a.py) < .15; a.px = p.x; a.py = p.y;
+    const a = p.ai; a.t -= dt; if (a.t > 0) return; a.t = .2 + Math.random() * .3;
+    const stuck = (p.ix || p.iy) && a.px !== undefined && Math.hypot(p.x - a.px, p.y - a.py) < .12; a.px = p.x; a.py = p.y;
     let q = null, bd = 1e9;
     for (const o of this.ps.values()) { if (o === p) continue; const d = (o.x - p.x) ** 2 + (o.y - p.y) ** 2; if (d < bd) { bd = d; q = o; } }
-    p.d = -1; if (!q || stuck || Math.random() < .2) { p.d = ri(4); return; }
-    const dx = q.x - p.x, dy = q.y - p.y, ax = Math.abs(dx), ay = Math.abs(dy);
-    if ((ax < .7 && ay <= 8) || (ay < .7 && ax <= 8)) {
-      const vert = ax < .7, dist = vert ? ay : ax;
-      if (this.clear(p, q, vert)) { // 일직선이고 막힘이 없으면 멈춰서 사격 (일부러 가끔 놓침)
-        p.dir = vert ? (dy < 0 ? 0 : 2) : (dx < 0 ? 3 : 1);
-        if (p.bs.length < this.max(p) && Math.random() < .6) { p.ch = dist > 3 ? Math.min(1.5, (dist - 3) / 5 * 1.5) : 0; this.release(p); }
-        return;
-      }
+    p.ix = p.iy = 0;
+    if (!q || stuck || Math.random() < .15) { const an = Math.random() * 6.2832; p.ix = Math.cos(an); p.iy = Math.sin(an); return; }
+    const dx = q.x - p.x, dy = q.y - p.y, dist = Math.hypot(dx, dy) || 1, los = this.clear(p, q);
+    if (los && dist <= 8.5) { // 시야가 트이면 멈춰서 조준 사격 (조준은 일부러 조금 빗나감)
+      p.fa = Math.atan2(dy, dx) + (Math.random() - .5) * .3;
+      if (p.bs.length < this.max(p) && Math.random() < .6) { p.ch = dist > 3 ? Math.min(1.5, (dist - 3) / 5 * 1.5) : 0; this.release(p); }
+      return;
     }
-    p.d = ax < ay ? (dx < 0 ? 3 : 1) : (dy < 0 ? 0 : 2); // 줄 맞추기
+    if (los) { p.ix = dx / dist; p.iy = dy / dist; } // 멀면 곧장 접근
+    else if (Math.random() < .5) p.ix = Math.sign(dx); else p.iy = Math.sign(dy); // 막혀 있으면 한 축씩 이동하며 길을 찾음
   }
   step(dt) {
     if (this.state === 'over') { this.overT -= dt; if (this.overT <= 0) this.resetGame(); else if (++this.n % SEND === 0) this.snap(); return; } // 종료 화면 동안은 게임이 멈춤
@@ -144,20 +170,18 @@ class Room {
       if (p.inv > 0) p.inv -= dt;
       for (let i = 0; i < 7; i++) if (p.fx[i] > 0) p.fx[i] -= dt;
       if (p.fire) p.ch = Math.min(1.5, p.ch + dt);
-      const sp = SPD * (p.fx[0] > 0 ? 1.6 : 1), cell = (p.y | 0) * W + (p.x | 0), f = this.fl[cell];
-      let wx = 0, wy = 0; if (p.d >= 0) { p.dir = p.d; wx = DV[p.d][0] * sp; wy = DV[p.d][1] * sp; }
+      const sp = SPD * (p.fx[0] > 0 ? 1.6 : 1), cell = (p.y | 0) * W + (p.x | 0), f = this.fl[cell], im = Math.hypot(p.ix, p.iy);
+      if (im > .2) p.fa = Math.atan2(p.iy, p.ix); // 입력이 있을 때만 바라보는 방향 갱신
+      const wx = p.ix * sp, wy = p.iy * sp;
       if (f === 1) { const k = Math.min(1, dt * 1.6); p.vx += (wx - p.vx) * k; p.vy += (wy - p.vy) * k; } // 얼음판: 천천히 가속·감속(미끄러짐)
       else { p.vx = wx; p.vy = wy; }
       let ux = p.vx, uy = p.vy; if (f >= 2 && f <= 5) { ux += DV[f - 2][0] * BELT; uy += DV[f - 2][1] * BELT; } // 컨베이어: 화살표 방향으로 밀림
-      if (this.free(p.x + ux * dt, p.y, R)) p.x += ux * dt; else p.vx = 0;
-      if (this.free(p.x, p.y + uy * dt, R)) p.y += uy * dt; else p.vy = 0;
-      if (p.d >= 0 && f !== 1) { // 입력 방향이 막히면 칸 중앙 쪽으로 살짝 밀어줌 (좁은 통로 진입용)
-        const v = DV[p.d], s = sp * dt;
-        if (!this.free(p.x + v[0] * s, p.y + v[1] * s, R)) {
-          const cx = (p.x | 0) + .5, cy = (p.y | 0) + .5; let ax = p.x, ay = p.y;
-          if (v[0]) ay += Math.sign(cy - p.y) * Math.min(Math.abs(cy - p.y), s); else ax += Math.sign(cx - p.x) * Math.min(Math.abs(cx - p.x), s);
-          if (this.free(ax, ay, R)) { p.x = ax; p.y = ay; }
-        }
+      let bx = false, by = false;
+      if (this.free(p.x + ux * dt, p.y, R)) p.x += ux * dt; else { p.vx = 0; bx = true; }
+      if (this.free(p.x, p.y + uy * dt, R)) p.y += uy * dt; else { p.vy = 0; by = true; }
+      if (f !== 1 && im > .2) { // 좁은 통로 진입 보정: 입력이 축에 거의 맞을 때만, 칸 중앙 쪽으로 살짝 끌어줌 (대각선 입력은 벽을 따라 미끄러짐)
+        if (bx && Math.abs(uy) < Math.abs(ux) * .4) { const cy = (p.y | 0) + .5, ay = p.y + Math.sign(cy - p.y) * Math.min(Math.abs(cy - p.y), Math.abs(ux) * dt); if (this.free(p.x, ay, R)) p.y = ay; }
+        if (by && Math.abs(ux) < Math.abs(uy) * .4) { const cx = (p.x | 0) + .5, ax = p.x + Math.sign(cx - p.x) * Math.min(Math.abs(cx - p.x), Math.abs(uy) * dt); if (this.free(ax, p.y, R)) p.x = ax; }
       }
       if (p.tpc > 0) p.tpc -= dt;
       else if (f >= 6) { // 순간이동 패드: 짝 패드로 이동 (1.2초 동안은 다시 안 걸림)
@@ -176,7 +200,7 @@ class Room {
     }
     for (const p of this.ps.values()) {
       for (let i = p.bs.length - 1; i >= 0; i--) {
-        const b = p.bs[i], s = BSPD * dt, v = DV[b.dir]; b.x += v[0] * s; b.y += v[1] * s; b.left -= s;
+        const b = p.bs[i], s = BSPD * dt; b.x += b.dx * s; b.y += b.dy * s; b.left -= s;
         if (this.solid(b.x, b.y) || b.left <= 0) { p.bs.splice(i, 1); continue; }
         const hr = b.big ? .42 : .16;
         for (const q of this.ps.values()) {
@@ -211,7 +235,7 @@ wss.on('connection', ws => {
       ws.send(JSON.stringify({ t: 'w', id: me.id, w: W, h: H, m: Array.from(room.t).join(''), f: Array.from(room.fl).join(''), k: room.code }));
       room.add(me); if (room.overMsg) ws.send(JSON.stringify(room.overMsg));
     } else if (me && m.t === 'in') {
-      me.d = [0, 1, 2, 3].includes(m.d) ? m.d : -1;
+      { let x = Number(m.x) || 0, y = Number(m.y) || 0; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } me.ix = x; me.iy = y; }
     } else if (me && m.t === 'f') {
       if (m.v === 1) { if (me.bs.length < room.max(me) && !me.fire) { me.fire = true; me.ch = 0; } }
       else if (me.fire) room.release(me);
