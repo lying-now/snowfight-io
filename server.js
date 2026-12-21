@@ -12,6 +12,30 @@ const BAD = /fuck|shit|bitch|씨발|시발|병신|개새/i;
 const ri = n => Math.floor(Math.random() * n), r2 = v => Math.round(v * 100) / 100;
 let nid = 1;
 
+// 바라보는(=발사) 방향은 4방향만: 입력이 대각선이면 더 큰 쪽 축으로, 거의 같으면 지금 방향을 유지
+const HP = Math.PI / 2;
+function face(ix, iy, cur) {
+  const ax = Math.abs(ix), ay = Math.abs(iy), near = a => Math.abs(cur - a) < .05;
+  if (ax > ay * 1.15) return ix > 0 ? 0 : Math.PI;
+  if (ay > ax * 1.15) return iy > 0 ? HP : -HP;
+  if (near(0) && ix > 0) return 0; if (near(Math.PI) && ix < 0) return Math.PI; if (near(HP) && iy > 0) return HP; if (near(-HP) && iy < 0) return -HP;
+  return ix > 0 ? 0 : Math.PI;
+}
+// 이동: 대각선 입력에서 한쪽이 막히면, 막히지 않은 방향을 '그 방향만 누른 것처럼' 같은 속도로 미끄러짐 (모서리에서 느려지지 않게)
+function moveStep(p, ux, uy, dt, fr) {
+  const tot = Math.hypot(ux, uy); if (tot < 1e-6) return;
+  const nx = p.x + ux * dt, ny = p.y + uy * dt;
+  if (fr(nx, ny)) { p.x = nx; p.y = ny; return; }
+  const mx = ux !== 0 && fr(nx, p.y), my = uy !== 0 && fr(p.x, ny);
+  const boost = c => { const r = Math.abs(c) / tot, t = Math.max(0, Math.min(1, (r - .2) / .4)); return Math.sign(c) * (Math.abs(c) + (tot - Math.abs(c)) * t); };
+  if (mx && !my) { const s = boost(ux) * dt; if (fr(p.x + s, p.y)) p.x += s; else p.x = nx; p.vy = 0; }
+  else if (my && !mx) { const s = boost(uy) * dt; if (fr(p.x, p.y + s)) p.y += s; else p.y = ny; p.vx = 0; }
+  else if (mx && my) { // 꼭지점: 각각은 되지만 대각선은 막힘 → 더 큰 성분 쪽으로만 이동
+    if (Math.abs(ux) >= Math.abs(uy)) { const s = Math.sign(ux) * tot * dt; if (fr(p.x + s, p.y)) p.x += s; else p.y = ny; }
+    else { const s = Math.sign(uy) * tot * dt; if (fr(p.x, p.y + s)) p.y += s; else p.x = nx; }
+  } else { p.vx = 0; p.vy = 0; }
+}
+
 const srv = http.createServer((q, r) => {
   try {
     let f = decodeURIComponent(q.url.split('?')[0]); if (f === '/') f = '/index.html';
@@ -88,11 +112,11 @@ function genMap(tries = 0) {
 }
 
 const priv = new Map(); // 비공개 방 (방 코드 → 방)
-const mk = (name, bot) => ({ id: nid++, name, bot, ws: null, color: COLORS[ri(8)], hat: ri(4), x: 0, y: 0, fa: Math.PI / 2, ix: 0, iy: 0, score: 0, inv: 0, bs: [], fx: [0, 0, 0, 0, 0, 0, 0], vx: 0, vy: 0, tpc: 0, ch: 0, fire: false, ai: { t: 0 } });
+const mk = (name, bot) => ({ id: nid++, name, bot, ws: null, color: COLORS[ri(8)], hat: ri(4), x: 0, y: 0, fa: HP, ix: 0, iy: 0, score: 0, inv: 0, dead: 0, bs: [], fx: [0, 0, 0, 0, 0, 0, 0], vx: 0, vy: 0, tpc: 0, ch: 0, fire: false, ai: { t: 0 } });
 
 class Room {
   constructor(pv) {
-    const m = genMap(); this.t = m.t; this.fl = m.fl; this.tp = m.tp; this.spawn = m.spawn; this.priv = !!pv; this.code = '';
+    const m = genMap(); this.t = m.t; this.fl = m.fl; this.tp = m.tp; this.spawn = m.spawn; this.priv = !!pv; this.code = ''; this.minpop = MINPOP;
     if (pv) { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; do { this.code = Array.from({ length: 5 }, () => A[ri(A.length)]).join(''); } while (priv.has(this.code)); } this.ps = new Map(); this.n = 0; this.ev = []; this.items = []; this.it = 3; this.iid = 1; this.state = 'play'; this.overT = 0; this.target = 0; this.overMsg = null;
     this.lt = performance.now();
     this.iv = setInterval(() => { const n = performance.now(), d = Math.min(.05, (n - this.lt) / 1000); this.lt = n; this.step(d); }, 1000 / TICK); // 실제 흐른 시간으로 계산해 서버가 느려도 속도가 어긋나지 않게
@@ -100,18 +124,18 @@ class Room {
   humans() { let n = 0; for (const p of this.ps.values()) if (!p.bot) n++; return n; }
   solid(x, y) { return x < 0 || y < 0 || x >= W || y >= H || this.t[(y | 0) * W + (x | 0)] !== 0; }
   free(x, y, r) { return !(this.solid(x - r, y - r) || this.solid(x + r, y - r) || this.solid(x - r, y + r) || this.solid(x + r, y + r)); }
-  spawnP(p) { const c = this.spawn[ri(this.spawn.length)]; p.x = c % W + .5; p.y = ((c / W) | 0) + .5; p.inv = 2.5; p.bs = []; p.vx = p.vy = 0; p.tpc = 0; p.fx.fill(0); p.fire = false; p.ch = 0; }
+  spawnP(p) { const c = this.spawn[ri(this.spawn.length)]; p.x = c % W + .5; p.y = ((c / W) | 0) + .5; p.inv = 2.5; p.dead = 0; p.bs = []; p.vx = p.vy = 0; p.tpc = 0; p.fx.fill(0); p.fire = false; p.ch = 0; }
   add(p) { this.ps.set(p.id, p); this.spawnP(p); this.balance(); }
   del(id) { this.ps.delete(id); if (this.humans()) this.balance(); }
   balance() { // 사람+봇 합쳐 MINPOP명 유지, 사람이 늘면 봇이 빠짐
-    const hu = this.humans(), need = this.priv || hu >= MAXP ? 0 : Math.max(0, MINPOP - hu); // 비공개 방은 봇 없음
+    const hu = this.humans(), need = hu >= MAXP ? 0 : Math.max(0, this.minpop - hu); // 방마다 봇으로 채우는 총 인원이 다름 (기본 16)
     const bots = [...this.ps.values()].filter(p => p.bot);
     while (bots.length > need) this.ps.delete(bots.pop().id);
     while (bots.length < need) { const b = mk(BOTN[ri(BOTN.length)] + ri(100), true); this.ps.set(b.id, b); this.spawnP(b); bots.push(b); }
     this.bcast({ t: 'r', p: [...this.ps.values()].map(p => [p.id, p.name, p.color, p.bot ? 1 : 0, p.hat]) });
   }
   bcast(o) { const s = JSON.stringify(o); for (const p of this.ps.values()) if (p.ws && p.ws.readyState === 1) p.ws.send(s); }
-  goal() { return Math.max(3, this.target || 30); } // 목표 점수: 비공개 방에서 직접 정했으면 그 값, 아니면 30점
+  goal() { return Math.max(3, this.target || Math.min(30, this.ps.size * 3)); } // 목표 점수: 방 만들 때 직접 정했으면 그 값, 아니면 (인원×3)과 30 중 낮은 값
   endGame(w) { // 목표 달성 → 게임 종료, 12초 동안 스코어보드를 보여주고 새 게임 시작
     this.state = 'over'; this.overT = 12;
     const rows = [...this.ps.values()].sort((a, b) => b.score - a.score || a.id - b.id).map(p => [p.id, p.name, p.score, p.bot ? 1 : 0, p.color, p.hat]);
@@ -125,21 +149,22 @@ class Room {
   snap() {
     const P = [], B = [];
     for (const p of this.ps.values()) {
-      P.push([p.id, r2(p.x), r2(p.y), r2(p.fa), p.inv > 0 ? 1 : 0, p.score, p.fx.reduce((m, v, i) => m | (v > 0 ? 1 << i : 0), 0)]);
+      P.push([p.id, r2(p.x), r2(p.y), r2(p.fa), p.dead > 0 ? 2 : p.inv > 0 ? 1 : 0, p.score, p.fx.reduce((m, v, i) => m | (v > 0 ? 1 << i : 0), 0)]);
       for (const b of p.bs) B.push([r2(b.x), r2(b.y), p.id, Math.round(Math.atan2(b.dy, b.dx) * 1000) / 1000, b.big ? 1 : 0]);
     }
     this.bcast({ t: 's', p: P, b: B, i: this.items.map(i => [i.id, i.x, i.y, i.k]), e: this.ev, g: this.goal() }); this.ev = [];
   }
   max(p) { return p.fx[3] > 0 ? 2 : 1; }
-  release(p) { // 짧게 누르면 3칸, 최대 충전(1.5초)이면 8칸 (+사거리 아이템 3칸)
-    if (p.bs.length >= this.max(p)) { p.fire = false; return; } const c = p.ch;
-    p.bs.push({ x: p.x, y: p.y, dx: Math.cos(p.fa), dy: Math.sin(p.fa), left: (c < .25 ? 3 : 3 + Math.min(c, 1.5) / 1.5 * 5) + (p.fx[1] > 0 ? 3 : 0), big: p.fx[4] > 0 });
+  release(p) { // 짧게 누르면 2칸, 최대 충전(1.5초)이면 4칸 (+사거리 아이템 2칸). 무적·사망 중에는 공격 불가
+    if (p.inv > 0 || p.dead > 0 || p.bs.length >= this.max(p)) { p.fire = false; return; } const c = p.ch;
+    p.bs.push({ x: p.x, y: p.y, dx: Math.round(Math.cos(p.fa)), dy: Math.round(Math.sin(p.fa)), left: (c < .25 ? 2 : 2 + Math.min(c, 1.5) / 1.5 * 2) + (p.fx[1] > 0 ? 2 : 0), big: p.fx[4] > 0 });
     p.ch = 0; p.fire = false;
   }
   kill(k, v) {
     if (v.fx[2] > 0) { v.fx[2] = 0; this.ev.push(['blk', r2(v.x), r2(v.y), v.id]); return; } // 방탄조끼가 한 번 막아줌
     const s = Math.floor(v.score * (k.fx[6] > 0 ? .5 : .3)); k.score += 1 + s; v.score -= s; // 처치 +1, 상대 점수의 30%(장갑이면 50%) 강탈
-    this.ev.push(['hit', r2(v.x), r2(v.y), v.id]); this.spawnP(v);
+    this.ev.push(['hit', r2(v.x), r2(v.y), v.id]);
+    v.dead = 1; v.bs = []; v.fire = false; v.ch = 0; v.fx.fill(0); v.vx = v.vy = 0; // 1초 동안 쓰러져 있다가 부활
     if (k.score >= this.goal()) this.endGame(k);
   }
   clear(p, q) { // 둘 사이에 장애물이 없는지 (직선)
@@ -147,41 +172,44 @@ class Room {
     for (let i = 1; i < n; i++) { const k = i / n; if (this.solid(p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k)) return false; }
     return true;
   }
-  ai(p, dt) {
+  ai(p, dt) { // 공격이 4방향뿐이라, 상대와 같은 줄(가로/세로)에 서서 쏘도록 움직임
     const a = p.ai; a.t -= dt; if (a.t > 0) return; a.t = .2 + Math.random() * .3;
     const stuck = (p.ix || p.iy) && a.px !== undefined && Math.hypot(p.x - a.px, p.y - a.py) < .12; a.px = p.x; a.py = p.y;
     let q = null, bd = 1e9;
-    for (const o of this.ps.values()) { if (o === p) continue; const d = (o.x - p.x) ** 2 + (o.y - p.y) ** 2; if (d < bd) { bd = d; q = o; } }
+    for (const o of this.ps.values()) { if (o === p || o.dead > 0) continue; const d = (o.x - p.x) ** 2 + (o.y - p.y) ** 2; if (d < bd) { bd = d; q = o; } }
     p.ix = p.iy = 0;
     if (!q || stuck || Math.random() < .15) { const an = Math.random() * 6.2832; p.ix = Math.cos(an); p.iy = Math.sin(an); return; }
-    const dx = q.x - p.x, dy = q.y - p.y, dist = Math.hypot(dx, dy) || 1, los = this.clear(p, q);
-    if (los && dist <= 8.5) { // 시야가 트이면 멈춰서 조준 사격 (조준은 일부러 조금 빗나감)
-      p.fa = Math.atan2(dy, dx) + (Math.random() - .5) * .3;
-      if (p.bs.length < this.max(p) && Math.random() < .6) { p.ch = dist > 3 ? Math.min(1.5, (dist - 3) / 5 * 1.5) : 0; this.release(p); }
+    const dx = q.x - p.x, dy = q.y - p.y, ax = Math.abs(dx), ay = Math.abs(dy), tol = .5, reach = 4.3;
+    const vert = ax < tol && ay <= reach, hor = ay < tol && ax <= reach;
+    if ((vert || hor) && this.clear(p, q)) {
+      p.fa = vert ? (dy < 0 ? -HP : HP) : (dx < 0 ? Math.PI : 0); const dist = vert ? ay : ax;
+      if (p.bs.length < this.max(p) && Math.random() < .6) { p.ch = dist > 2 ? Math.min(1.5, (dist - 2) / 2 * 1.5) : 0; this.release(p); }
       return;
     }
-    if (los) { p.ix = dx / dist; p.iy = dy / dist; } // 멀면 곧장 접근
-    else if (Math.random() < .5) p.ix = Math.sign(dx); else p.iy = Math.sign(dy); // 막혀 있으면 한 축씩 이동하며 길을 찾음
+    if (ax < tol) p.iy = Math.sign(dy); else if (ay < tol) p.ix = Math.sign(dx); // 같은 줄이면 거리를 좁힘
+    else if ((ax < ay) !== (Math.random() < .3)) p.ix = Math.sign(dx); else p.iy = Math.sign(dy); // 아니면 줄을 맞춤 (가끔 반대 축으로 돌아감)
   }
   step(dt) {
     if (this.state === 'over') { this.overT -= dt; if (this.overT <= 0) this.resetGame(); else if (++this.n % SEND === 0) this.snap(); return; } // 종료 화면 동안은 게임이 멈춤
     for (const p of this.ps.values()) {
+      if (p.dead > 0) { p.dead -= dt; if (p.dead <= 0) this.spawnP(p); continue; } // 쓰러진 동안은 아무것도 못 함 → 1초 뒤 부활(무적 시작)
       if (p.bot) this.ai(p, dt);
       if (p.inv > 0) p.inv -= dt;
       for (let i = 0; i < 7; i++) if (p.fx[i] > 0) p.fx[i] -= dt;
       if (p.fire) p.ch = Math.min(1.5, p.ch + dt);
       const sp = SPD * (p.fx[0] > 0 ? 1.6 : 1), cell = (p.y | 0) * W + (p.x | 0), f = this.fl[cell], im = Math.hypot(p.ix, p.iy);
-      if (im > .2) p.fa = Math.atan2(p.iy, p.ix); // 입력이 있을 때만 바라보는 방향 갱신
+      if (im > .2) p.fa = face(p.ix, p.iy, p.fa); // 이동은 어느 각도든, 바라보는(발사) 방향은 4방향
       const wx = p.ix * sp, wy = p.iy * sp;
       if (f === 1) { const k = Math.min(1, dt * 1.6); p.vx += (wx - p.vx) * k; p.vy += (wy - p.vy) * k; } // 얼음판: 천천히 가속·감속(미끄러짐)
       else { p.vx = wx; p.vy = wy; }
       let ux = p.vx, uy = p.vy; if (f >= 2 && f <= 5) { ux += DV[f - 2][0] * BELT; uy += DV[f - 2][1] * BELT; } // 컨베이어: 화살표 방향으로 밀림
-      let bx = false, by = false;
-      if (this.free(p.x + ux * dt, p.y, R)) p.x += ux * dt; else { p.vx = 0; bx = true; }
-      if (this.free(p.x, p.y + uy * dt, R)) p.y += uy * dt; else { p.vy = 0; by = true; }
-      if (f !== 1 && im > .2) { // 좁은 통로 진입 보정: 입력이 축에 거의 맞을 때만, 칸 중앙 쪽으로 살짝 끌어줌 (대각선 입력은 벽을 따라 미끄러짐)
-        if (bx && Math.abs(uy) < Math.abs(ux) * .4) { const cy = (p.y | 0) + .5, ay = p.y + Math.sign(cy - p.y) * Math.min(Math.abs(cy - p.y), Math.abs(ux) * dt); if (this.free(p.x, ay, R)) p.y = ay; }
-        if (by && Math.abs(ux) < Math.abs(uy) * .4) { const cx = (p.x | 0) + .5, ax = p.x + Math.sign(cx - p.x) * Math.min(Math.abs(cx - p.x), Math.abs(uy) * dt); if (this.free(ax, p.y, R)) p.x = ax; }
+      const fr = (x, y) => this.free(x, y, R);
+      if (f === 1) { if (fr(p.x + ux * dt, p.y)) p.x += ux * dt; else p.vx = 0; if (fr(p.x, p.y + uy * dt)) p.y += uy * dt; else p.vy = 0; }
+      else moveStep(p, ux, uy, dt, fr);
+      if (f !== 1 && im > .2) { // 좁은 통로 진입 보정: 입력이 축에 거의 맞을 때만 칸 중앙 쪽으로 살짝 끌어줌
+        const bx = ux !== 0 && !fr(p.x + ux * dt, p.y), by = uy !== 0 && !fr(p.x, p.y + uy * dt);
+        if (bx && Math.abs(uy) < Math.abs(ux) * .4) { const cy = (p.y | 0) + .5, ay = p.y + Math.sign(cy - p.y) * Math.min(Math.abs(cy - p.y), Math.abs(ux) * dt); if (fr(p.x, ay)) p.y = ay; }
+        if (by && Math.abs(ux) < Math.abs(uy) * .4) { const cx = (p.x | 0) + .5, ax = p.x + Math.sign(cx - p.x) * Math.min(Math.abs(cx - p.x), Math.abs(uy) * dt); if (fr(ax, p.y)) p.x = ax; }
       }
       if (p.tpc > 0) p.tpc -= dt;
       else if (f >= 6) { // 순간이동 패드: 짝 패드로 이동 (1.2초 동안은 다시 안 걸림)
@@ -204,7 +232,7 @@ class Room {
         if (this.solid(b.x, b.y) || b.left <= 0) { p.bs.splice(i, 1); continue; }
         const hr = b.big ? .42 : .16;
         for (const q of this.ps.values()) {
-          if (q === p || q.inv > 0) continue;
+          if (q === p || q.inv > 0 || q.dead > 0) continue;
           if ((q.x - b.x) ** 2 + (q.y - b.y) ** 2 < hr) { this.kill(p, q); p.bs.splice(i, 1); break; }
         }
       }
@@ -226,7 +254,7 @@ wss.on('connection', ws => {
       me = mk(name, false); me.ws = ws;
       me.color = COLORS[Number.isInteger(m.c) && m.c >= 0 && m.c < 8 ? m.c : ri(8)]; me.hat = Number.isInteger(m.h) && m.h >= 0 && m.h < 4 ? m.h : 0;
       const code = String(m.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
-      if (m.mode === 'create') { room = new Room(true); priv.set(room.code, room); room.target = Math.max(0, Math.min(200, parseInt(m.goal) || 0)); }
+      if (m.mode === 'create') { room = new Room(true); priv.set(room.code, room); room.target = Math.max(0, Math.min(200, parseInt(m.goal) || 0)); room.minpop = m.bots >= 0 ? Math.min(30, Math.floor(m.bots)) : MINPOP; }
       else if (m.mode === 'join' && code) {
         const r = priv.get(code);
         if (!r || r.humans() >= MAXP) { me = null; return ws.send(JSON.stringify({ t: 'err', m: r ? '방이 가득 찼어요.' : '방 코드를 찾을 수 없어요.' })); }
@@ -237,7 +265,7 @@ wss.on('connection', ws => {
     } else if (me && m.t === 'in') {
       { let x = Number(m.x) || 0, y = Number(m.y) || 0; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } me.ix = x; me.iy = y; }
     } else if (me && m.t === 'f') {
-      if (m.v === 1) { if (me.bs.length < room.max(me) && !me.fire) { me.fire = true; me.ch = 0; } }
+      if (m.v === 1) { if (me.bs.length < room.max(me) && !me.fire && me.inv <= 0 && me.dead <= 0) { me.fire = true; me.ch = 0; } }
       else if (me.fire) room.release(me);
     }
   });
