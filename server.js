@@ -4,7 +4,9 @@ const { WebSocketServer } = require('ws');
 const { performance } = require('perf_hooks'); // 구버전 Node에서도 동작하도록
 const PORT = process.env.PORT || 3000;
 const W = 30, H = 30, MAXP = 50, MINPOP = 16, TICK = 40, SEND = 2, SPD = 2.5, BSPD = 7, R = 0.34, BELT = 2;
+const VERSION = '2026-12-21.2'; // 화면(index.html)과 서버가 같은 버전인지 확인하는 용도. 고칠 때 index.html의 CLIENT_VERSION과 함께 바꿈
 const PUB = path.join(__dirname, 'public');
+const MIME = { '.html': 'text/html;charset=utf-8', '.js': 'text/javascript;charset=utf-8', '.mp3': 'audio/mpeg' };
 const DV = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 위, 오른쪽, 아래, 왼쪽
 const COLORS = ['#e53935', '#1e88e5', '#43a047', '#fb8c00', '#8e24aa', '#00acc1', '#ec407a', '#7cb342'];
 const BOTN = ['Jingle', 'Frosty', 'Mochi', 'Pixel', 'Snowy', 'Coco', 'Rudy', 'Minty', 'Cookie', 'Nori', 'Bell', 'Ginger'];
@@ -43,7 +45,8 @@ const srv = http.createServer((q, r) => {
     if (!p.startsWith(PUB)) { r.writeHead(403); return r.end(); }
     fs.readFile(p, (e, d) => {
       if (e) { r.writeHead(404); return r.end('404'); }
-      r.writeHead(200, { 'Content-Type': p.endsWith('.html') ? 'text/html;charset=utf-8' : 'application/octet-stream' });
+      const ext = path.extname(p); // 화면·설정 파일은 항상 최신본을 받게 하고, 음악은 캐시해도 됨
+      r.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === '.mp3' ? 'public, max-age=86400' : 'no-cache' });
       r.end(d);
     });
   } catch { r.writeHead(400); r.end(); }
@@ -260,7 +263,7 @@ wss.on('connection', ws => {
         if (!r || r.humans() >= MAXP) { me = null; return ws.send(JSON.stringify({ t: 'err', m: r ? '방이 가득 찼어요.' : '방 코드를 찾을 수 없어요.' })); }
         room = r;
       } else { room = [...rooms].find(r => r.humans() < MAXP); if (!room) { room = new Room(false); rooms.add(room); } }
-      ws.send(JSON.stringify({ t: 'w', id: me.id, w: W, h: H, m: Array.from(room.t).join(''), f: Array.from(room.fl).join(''), k: room.code }));
+      ws.send(JSON.stringify({ t: 'w', id: me.id, w: W, h: H, m: Array.from(room.t).join(''), f: Array.from(room.fl).join(''), k: room.code, v: VERSION }));
       room.add(me); if (room.overMsg) ws.send(JSON.stringify(room.overMsg));
     } else if (me && m.t === 'in') {
       { let x = Number(m.x) || 0, y = Number(m.y) || 0; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } me.ix = x; me.iy = y; }
