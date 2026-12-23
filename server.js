@@ -4,12 +4,14 @@ const { WebSocketServer } = require('ws');
 const { performance } = require('perf_hooks'); // 구버전 Node에서도 동작하도록
 const PORT = process.env.PORT || 3000;
 const W = 30, H = 30, MAXP = 50, MINPOP = 16, TICK = 40, SEND = 2, SPD = 2.5, BSPD = 7, R = 0.34, BELT = 2, RANGE = 3;
-const VERSION = '2026-12-21.3'; // 화면(index.html)과 서버가 같은 버전인지 확인하는 용도. 고칠 때 index.html의 CLIENT_VERSION과 함께 바꿈
+const VERSION = '2026-12-22.2'; // 화면(index.html)과 서버가 같은 버전인지 확인하는 용도. 고칠 때 index.html의 CLIENT_VERSION과 함께 바꿈
 const PUB = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html;charset=utf-8', '.js': 'text/javascript;charset=utf-8', '.mp3': 'audio/mpeg' };
 const DV = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 위, 오른쪽, 아래, 왼쪽
 const COLORS = ['#e53935', '#1e88e5', '#43a047', '#fb8c00', '#8e24aa', '#00acc1', '#ec407a', '#7cb342'];
 const BOTN = ['Jingle', 'Frosty', 'Mochi', 'Pixel', 'Snowy', 'Coco', 'Rudy', 'Minty', 'Cookie', 'Nori', 'Bell', 'Ginger'];
+// 봇은 귀여운 빌런들: 0 쿠키맨 · 1 심술 눈사람 · 2 초록 털뭉치 · 3 호두까기 병정 · 4 캔디 도깨비 · 5 숯덩이 요정
+const VN = [['쿠키맨', '바삭이', '진저맨'], ['심술눈사람', '눈덩이왕', '꽁꽁이'], ['털뭉치', '초록괴물', '보송악당'], ['호두병정', '철컥이', '수염대장'], ['캔디도깨비', '줄무늬악당', '달콤이'], ['숯덩이', '까망이', '잿더미']];
 const BAD = /fuck|shit|bitch|씨발|시발|병신|개새/i;
 const ri = n => Math.floor(Math.random() * n), r2 = v => Math.round(v * 100) / 100;
 let nid = 1;
@@ -115,7 +117,7 @@ function genMap(tries = 0) {
 }
 
 const priv = new Map(); // 비공개 방 (방 코드 → 방)
-const mk = (name, bot) => ({ id: nid++, name, bot, ws: null, color: COLORS[ri(8)], hat: ri(4), x: 0, y: 0, fa: HP, ix: 0, iy: 0, score: 0, inv: 0, dead: 0, ep: 0, lastPos: 0, bs: [], fx: [0, 0, 0, 0, 0, 0, 0], vx: 0, vy: 0, tpc: 0, ch: 0, fire: false, ai: { t: 0 } });
+const mk = (name, bot) => ({ id: nid++, name, bot, ws: null, color: COLORS[ri(8)], hat: ri(4), x: 0, y: 0, fa: HP, ix: 0, iy: 0, score: 0, inv: 0, dead: 0, ep: 0, lastPos: 0, lastEm: 0, lastCh: 0, kills: 0, deaths: 0, stolen: 0, dist: 0, items: 0, streak: 0, best: 0, bs: [], fx: [0, 0, 0, 0, 0, 0, 0], vx: 0, vy: 0, tpc: 0, ch: 0, fire: false, ai: { t: 0 } });
 
 class Room {
   constructor(pv) {
@@ -137,7 +139,7 @@ class Room {
     const hu = this.humans(), need = hu >= MAXP ? 0 : Math.max(0, this.minpop - hu); // 방마다 봇으로 채우는 총 인원이 다름 (기본 16)
     const bots = [...this.ps.values()].filter(p => p.bot);
     while (bots.length > need) this.ps.delete(bots.pop().id);
-    while (bots.length < need) { const b = mk(BOTN[ri(BOTN.length)] + ri(100), true); this.ps.set(b.id, b); this.spawnP(b); bots.push(b); }
+    while (bots.length < need) { const vt = ri(6), b = mk(VN[vt][ri(3)] + (1 + ri(9)), true); b.hat = vt; b.color = '#888'; this.ps.set(b.id, b); this.spawnP(b); bots.push(b); }
     this.bcast({ t: 'r', p: [...this.ps.values()].map(p => [p.id, p.name, p.color, p.bot ? 1 : 0, p.hat]) });
   }
   bcast(o) { const s = JSON.stringify(o); for (const p of this.ps.values()) if (p.ws && p.ws.readyState === 1) p.ws.send(s); }
@@ -145,11 +147,11 @@ class Room {
   endGame(w) { // 목표 달성 → 게임 종료, 12초 동안 스코어보드를 보여주고 새 게임 시작
     this.state = 'over'; this.overT = 12;
     const rows = [...this.ps.values()].sort((a, b) => b.score - a.score || a.id - b.id).map(p => [p.id, p.name, p.score, p.bot ? 1 : 0, p.color, p.hat]);
-    this.overMsg = { t: 'over', w: w.id, goal: this.goal(), rows, secs: 12 }; this.bcast(this.overMsg);
+    this.overMsg = { t: 'over', w: w.id, goal: this.goal(), rows, secs: 12, aw: this.awards() }; this.bcast(this.overMsg);
   }
   resetGame() {
     this.state = 'play'; this.overMsg = null; this.items = []; this.it = 3;
-    for (const p of this.ps.values()) { p.score = 0; p.ix = p.iy = 0; this.spawnP(p); }
+    for (const p of this.ps.values()) { p.score = 0; p.ix = p.iy = 0; p.kills = p.deaths = p.stolen = p.dist = p.items = p.streak = p.best = 0; this.spawnP(p); }
     this.bcast({ t: 'new' });
   }
   snap() {
@@ -165,12 +167,23 @@ class Room {
     if (p.inv > 0 || p.dead > 0 || p.bs.length >= this.max(p)) return;
     p.bs.push({ x: p.x, y: p.y, dx: Math.round(Math.cos(p.fa)), dy: Math.round(Math.sin(p.fa)), left: RANGE + (p.fx[1] > 0 ? 2 : 0), big: p.fx[4] > 0 });
   }
+  emote(p, k) { this.bcast({ t: 'em', id: p.id, k }); } // 말풍선 이모트 (0 😄 1 ❄️ 2 ❤️ 3 😜 4 😱 5 👍)
   kill(k, v) {
     if (v.fx[2] > 0) { v.fx[2] = 0; this.ev.push(['blk', r2(v.x), r2(v.y), v.id]); return; } // 방탄조끼가 한 번 막아줌
     const s = Math.floor(v.score * (k.fx[6] > 0 ? .5 : .3)); k.score += 1 + s; v.score -= s; // 처치 +1, 상대 점수의 30%(장갑이면 50%) 강탈
-    this.ev.push(['hit', r2(v.x), r2(v.y), v.id]);
-    v.dead = 1; v.bs = []; v.fire = false; v.ch = 0; v.fx.fill(0); v.vx = v.vy = 0; // 1초 동안 쓰러져 있다가 부활
+    k.kills++; k.stolen += s; k.streak++; if (k.streak > k.best) k.best = k.streak; v.deaths++; v.streak = 0; // 시상식용 기록
+    this.ev.push(['hit', r2(v.x), r2(v.y), v.id, k.id, s, k.streak]); // 누가 누구를 맞췄는지·빼앗은 점수·연속 처치 수
+    if (k.bot && Math.random() < .5) this.emote(k, Math.random() < .5 ? 3 : 0);
+    if (v.bot && Math.random() < .5) this.emote(v, 4);
+    v.dead = 2; v.bs = []; v.fire = false; v.ch = 0; v.fx.fill(0); v.vx = v.vy = 0; // 2초 동안 쓰러져 있다가 부활
     if (k.score >= this.goal()) this.endGame(k);
+  }
+  awards() { // 시상식 칭호: [제목, 선수 id, 기록]
+    const L = [...this.ps.values()], best = (f, min) => { let b = null; for (const p of L) if (f(p) >= min && (!b || f(p) > f(b))) b = p; return b; };
+    return [['🎯 저격왕', best(p => p.kills, 1), p => p.kills + '번 명중'], ['😭 눈물의 샌드백', best(p => p.deaths, 1), p => p.deaths + '번 맞음'],
+      ['🏃 도망왕', best(p => p.dist, 8), p => Math.round(p.dist) + '칸 이동'], ['🦹 점수 도둑', best(p => p.stolen, 1), p => p.stolen + '점 빼앗음'],
+      ['🔥 연속 처치왕', best(p => p.best, 2), p => p.best + '연속 처치'], ['🎁 선물 수집가', best(p => p.items, 1), p => p.items + '개 획득']]
+      .filter(a => a[1]).map(a => [a[0], a[1].id, a[2](a[1])]);
   }
   clear(p, q) { // 둘 사이에 장애물이 없는지 (직선)
     const n = Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) * 3);
@@ -201,7 +214,7 @@ class Room {
       if (p.bot) this.ai(p, dt);
       if (p.inv > 0) p.inv -= dt;
       for (let i = 0; i < 7; i++) if (p.fx[i] > 0) p.fx[i] -= dt;
-      const sp = SPD * (p.fx[0] > 0 ? 1.6 : 1), cell = (p.y | 0) * W + (p.x | 0), f = this.fl[cell], im = Math.hypot(p.ix, p.iy);
+      const ox0 = p.x, oy0 = p.y, sp = SPD * (p.fx[0] > 0 ? 1.6 : 1), cell = (p.y | 0) * W + (p.x | 0), f = this.fl[cell], im = Math.hypot(p.ix, p.iy);
       if (im > .2) p.fa = face(p.ix, p.iy, p.fa); // 이동은 어느 각도든, 바라보는(발사) 방향은 4방향
       const wx = p.ix * sp, wy = p.iy * sp;
       if (f === 1) { const k = Math.min(1, dt * 1.6); p.vx += (wx - p.vx) * k; p.vy += (wy - p.vy) * k; } // 얼음판: 천천히 가속·감속(미끄러짐)
@@ -215,6 +228,7 @@ class Room {
         if (bx && Math.abs(uy) < Math.abs(ux) * .4) { const cy = (p.y | 0) + .5, ay = p.y + Math.sign(cy - p.y) * Math.min(Math.abs(cy - p.y), Math.abs(ux) * dt); if (fr(p.x, ay)) p.y = ay; }
         if (by && Math.abs(ux) < Math.abs(uy) * .4) { const cx = (p.x | 0) + .5, ax = p.x + Math.sign(cx - p.x) * Math.min(Math.abs(cx - p.x), Math.abs(uy) * dt); if (fr(ax, p.y)) p.x = ax; }
       }
+      p.dist += Math.hypot(p.x - ox0, p.y - oy0);
       if (p.tpc > 0) p.tpc -= dt;
       else if (f >= 6) { // 순간이동 패드: 짝 패드로 이동 (1.2초 동안은 다시 안 걸림)
         const d = this.tp[cell];
@@ -222,7 +236,7 @@ class Room {
       }
       for (let j = this.items.length - 1; j >= 0; j--) { // 아이템 획득 (효과 15초)
         const it = this.items[j];
-        if ((it.x - p.x) ** 2 + (it.y - p.y) ** 2 < .36) { p.fx[it.k] = 10; this.items.splice(j, 1); this.ev.push(['get', r2(it.x), r2(it.y), p.id, it.k]); }
+        if ((it.x - p.x) ** 2 + (it.y - p.y) ** 2 < .36) { p.fx[it.k] = 10; p.items++; this.items.splice(j, 1); this.ev.push(['get', r2(it.x), r2(it.y), p.id, it.k]); }
       }
     }
     this.it -= dt; // 10~15초마다 아이템 생성, 맵에는 최대 6개
@@ -274,6 +288,11 @@ wss.on('connection', ws => {
         const now = Date.now(), dt = Math.min(.6, (now - me.lastPos) / 1000), lim = SPD * 1.6 * 1.3 * dt + .6;
         if (Math.hypot(m.px - me.x, m.py - me.y) <= lim && room.free(m.px, m.py, R)) { me.x = m.px; me.y = m.py; me.lastPos = now; }
       }
+    } else if (me && m.t === 'ch') { // 채팅 (0.8초에 한 번, 최대 60자, 같은 방 사람에게만)
+      const now = Date.now(); let tx = String(m.m || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 60);
+      if (room && tx && now - me.lastCh > 800) { me.lastCh = now; tx = tx.replace(new RegExp(BAD.source, 'gi'), '***'); room.bcast({ t: 'ch', id: me.id, m: tx }); }
+    } else if (me && m.t === 'em') { // 이모트 (0.7초에 한 번까지)
+      const now = Date.now(); if (room && Number.isInteger(m.k) && m.k >= 0 && m.k < 6 && now - me.lastEm > 700) { me.lastEm = now; room.emote(me, m.k); }
     } else if (me && m.t === 'sh') { // 눌렀다 떼는 순간 발사. d: 0 오른쪽 · 1 아래 · 2 왼쪽 · 3 위 (없으면 바라보는 방향)
       if (room.state === 'play') { if (m.d === 0 || m.d === 1 || m.d === 2 || m.d === 3) me.fa = [0, HP, Math.PI, -HP][m.d]; room.release(me); }
     }
