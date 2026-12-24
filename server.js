@@ -4,7 +4,7 @@ const { WebSocketServer } = require('ws');
 const { performance } = require('perf_hooks'); // 구버전 Node에서도 동작하도록
 const PORT = process.env.PORT || 3000;
 const W = 30, H = 30, MAXP = 50, MINPOP = 16, TICK = 40, SEND = 2, SPD = 2.5, BSPD = 7, R = 0.34, BELT = 2, RANGE = 3;
-const VERSION = '2026-12-22.2'; // 화면(index.html)과 서버가 같은 버전인지 확인하는 용도. 고칠 때 index.html의 CLIENT_VERSION과 함께 바꿈
+const VERSION = '2026-12-23.1'; // 화면(index.html)과 서버가 같은 버전인지 확인하는 용도. 고칠 때 index.html의 CLIENT_VERSION과 함께 바꿈
 const PUB = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html;charset=utf-8', '.js': 'text/javascript;charset=utf-8', '.mp3': 'audio/mpeg' };
 const DV = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 위, 오른쪽, 아래, 왼쪽
@@ -170,7 +170,10 @@ class Room {
   emote(p, k) { this.bcast({ t: 'em', id: p.id, k }); } // 말풍선 이모트 (0 😄 1 ❄️ 2 ❤️ 3 😜 4 😱 5 👍)
   kill(k, v) {
     if (v.fx[2] > 0) { v.fx[2] = 0; this.ev.push(['blk', r2(v.x), r2(v.y), v.id]); return; } // 방탄조끼가 한 번 막아줌
-    const s = Math.floor(v.score * (k.fx[6] > 0 ? .5 : .3)); k.score += 1 + s; v.score -= s; // 처치 +1, 상대 점수의 30%(장갑이면 50%) 강탈
+    const goal = this.goal(), cap = Math.ceil(goal * (k.fx[6] > 0 ? .3 : .2)); // 한 번에 빼앗는 점수는 목표의 20%(장갑 30%)까지
+    let s = Math.min(Math.floor(v.score * (k.fx[6] > 0 ? .5 : .3)), cap); // 처치 +1, 상대 점수의 30%(장갑이면 50%) 강탈
+    s = Math.min(s, Math.max(0, goal - 2 - k.score)); // 빼앗은 점수만으로는 목표에 닿지 않음: 마지막 한 점은 직접 처치로
+    k.score += 1 + s; v.score -= s;
     k.kills++; k.stolen += s; k.streak++; if (k.streak > k.best) k.best = k.streak; v.deaths++; v.streak = 0; // 시상식용 기록
     this.ev.push(['hit', r2(v.x), r2(v.y), v.id, k.id, s, k.streak]); // 누가 누구를 맞췄는지·빼앗은 점수·연속 처치 수
     if (k.bot && Math.random() < .5) this.emote(k, Math.random() < .5 ? 3 : 0);
