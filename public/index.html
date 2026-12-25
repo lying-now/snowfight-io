@@ -88,7 +88,7 @@ if(EN){document.title='Snowfight.io — Christmas Snowball Fight';
 {const b=document.createElement('button');b.textContent=EN?'한국어':'English';b.style.cssText='font:inherit;font-size:13px;margin-top:6px;padding:4px 12px;border:2px solid #c9dcec;border-radius:12px;background:#fff;color:#0b1d33;cursor:pointer';
   b.onclick=()=>{const n=EN?'ko':'en';try{localStorage.setItem('sf_lang',n)}catch(e){}const u=new URL(location.href);u.searchParams.set('lang',n);location.replace(u)};$('card').append(b)}
 const DV=[[0,-1],[1,0],[0,1],[-1,0]],BSPD=7;
-let W=50,H=50,tiles='',me=0,ws,roster={},ents={},balls=[],fx=[],tp=32,tpB=32,zoom=1,fld=[],fl="",S0=60,SPR={},GP=null,PD=1,PIL={},pilN=0,nw=false,lbSig="",emo={},shake=0,banner=null,lq=0,fa=0,fn=0,hintEnd=0,rotated=false,joy=null,fpt=null,ix=0,iy=0,mobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&matchMedia("(pointer:coarse)").matches),goal=0,over=false,overEnd=0,crown={},u=2,cam={x:25,y:25},joined=false,flash=0,held=false,cs=0,curD=-1;
+let W=50,H=50,tiles='',me=0,ws,roster={},ents={},balls=[],fx=[],tp=32,tpB=32,zoom=1,fld=[],fl="",S0=60,SPR={},GP=null,PD=1,PIL={},pilN=0,nw=false,lbSig="",emo={},say={},shake=0,banner=null,lq=0,fa=0,fn=0,hintEnd=0,rotated=false,joy=null,fpt=null,ix=0,iy=0,mobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&matchMedia("(pointer:coarse)").matches),goal=0,over=false,overEnd=0,crown={},u=2,cam={x:25,y:25},joined=false,flash=0,held=false,cs=0,curD=-1;
 const touch='ontouchstart' in window||navigator.maxTouchPoints>0;
 let VW=innerWidth,VH=innerHeight;function resize(){const d=Math.min(lq>=2?1:(mobile?1.5:2),devicePixelRatio||1),W0=innerWidth,H0=innerHeight,st=$('stage').style;
   rotated=mobile&&joined&&H0>W0; // 세로로 들고 있어도 게임 화면은 가로로 그려서 보여줌 (폰을 옆으로 돌려 쥐면 됨)
@@ -111,7 +111,7 @@ function connect(name,mode,code,goalPts,botsN){if(ws){ws.onclose=null;ws.close()
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.t==='w'){me=m.id;W=m.w;H=m.h;tiles=m.m;fl=m.f;joined=true;resize();if(m.v!==CLIENT_VERSION){const w=$('vwarn');w.textContent=EN?'⚠ Version mismatch: client v'+CLIENT_VERSION+', server v'+(m.v||'old')+'. Please refresh.':'⚠ 화면 파일(v'+CLIENT_VERSION+')과 서버(v'+(m.v||'구버전')+')의 버전이 달라요. 새로고침하거나 최신 파일로 올려 주세요';w.style.display='block';setTimeout(()=>w.style.display='none',15000)}startBGM();$('mute').style.display='block';$('emb').style.display='block';$('chat').style.display='flex';if(m.k){const c=$('rcode');c.textContent=T('방 코드 '+m.k+' (눌러서 복사)','Room code '+m.k+' (tap to copy)');c.style.display='block';c.onclick=()=>{if(navigator.clipboard)navigator.clipboard.writeText(m.k);c.textContent=T('복사했어요! 방 코드 ','Copied! Room code ')+m.k}}$('join').style.display='none';$('lb').style.display='block';hintEnd=performance.now()+7000}
     else if(m.t==='r'){roster={};for(const[i,n,c,b,h]of m.p){roster[i]={n:b?bn(n):n,c,b,h};if(!b)for(let f=0;f<4;f++)warm(()=>kidSpr(c,h|0,f))}}
-    else if(m.t==='s')onState(m);else if(m.t==='ch')addChat(m.id,m.m);else if(m.t==='em')emo[m.id]={k:m.k,t:performance.now()};else if(m.t==='over'){for(const r of m.rows)if(r[3])r[1]=bn(r[1]);showOver(m)}else if(m.t==='new')hideOver();else if(m.t==='err'){$('msg').textContent=EN?ER[m.m]||m.m:m.m;$('go').disabled=$('mk').disabled=false}else if(m.t==='q'){const r=(performance.now()-m.c)/1000;rtt=Math.min(.6,Math.max(.02,pingN++?rtt*.6+r*.4:r))}};
+    else if(m.t==='s')onState(m);else if(m.t==='ch'){addChat(m.id,m.m);say[m.id]={m:m.m,t:performance.now()}}else if(m.t==='em')emo[m.id]={k:m.k,t:performance.now()};else if(m.t==='over'){for(const r of m.rows)if(r[3])r[1]=bn(r[1]);showOver(m)}else if(m.t==='new')hideOver();else if(m.t==='err'){$('msg').textContent=EN?ER[m.m]||m.m:m.m;$('go').disabled=$('mk').disabled=false}else if(m.t==='q'){const r=(performance.now()-m.c)/1000;rtt=Math.min(.6,Math.max(.02,pingN++?rtt*.6+r*.4:r))}};
   ws.onclose=()=>{joined=false;resize();$('join').style.display='flex';$('msg').textContent=T('연결이 끊겼어요. 페이지를 새로고침해 주세요.','Disconnected. Please refresh the page.');$('go').disabled=true};
 }
 const pp={x:15,y:15,rx:15,ry:15,vx:0,vy:0,fa:1.5708,ok:0,ep:0},hist=[],eff=[0,0,0,0,0,0,0];let rtt=.1,pingN=0,tox=0,toy=0;
@@ -433,6 +433,7 @@ function frame(t){requestAnimationFrame(frame);const dt=Math.min(.1,(t-last)/100
   for(const it of items){if(it[1]===0)obstDraw(it[2],it[3],it[4],it[5],it[6],t,s);else{const e=it[2];kid(e,ox+e.x*s,oy+e.y*s,t,e.mv,e.id)}}
   for(const b of balls){const a=((b.o===me?t:rt)-b.t)/1000,v=[Math.cos(b.d),Math.sin(b.d)],bx=b.x+v[0]*BSPD*a,by=b.y+v[1]*BSPD*a,o=ents[b.o];
     if(o&&(bx-o.x)*v[0]+(by-o.y)*v[1]<.35)continue;ball(ox+bx*s,oy+by*s-.12*s,(b.z?.26:.16)*s,s)}
+  bubbles(ox,oy,s,t);
   fx=fx.filter(f=>t-f.t<(f.big?800:500));for(const f of fx){const a=(t-f.t)/(f.big?800:500),x=ox+f.x*s,y=oy+f.y*s;
     for(let i=0;i<8;i++){const an=i*.785+.3,d=(.1+.55*a)*s;circ(x+Math.cos(an)*d,y+Math.sin(an)*d*.8,(1-a)*.11*s,`rgba(255,255,255,${1-a})`)}
     g.strokeStyle=`rgba(190,225,250,${.8*(1-a)})`;g.lineWidth=3;g.beginPath();g.arc(x,y,(.15+.6*a)*s,0,TAU);g.stroke();
@@ -488,6 +489,14 @@ function updLog(){const now=performance.now(),kids=[...clog.children];kids.forEa
 function openChat(){CH.classList.add('open');chatOpen=true;kd.clear();keyV();spaceDown=false;mouseDown=false;setV(0,0);CI.focus();updLog()}
 function closeChat(){CH.classList.remove('open');chatOpen=false;CI.value='';CI.blur();updLog();resize()}
 function sendChat(){const m=CI.value.trim();if(m&&joined)send({t:'ch',m});closeChat()}
+// 채팅 말풍선: 캐릭터 머리 위에 4초 (최대 3줄). 다른 캐릭터·나무에 가리지 않게 맨 나중에 그림
+function bubbles(ox,oy,s,t){for(const id in say){const c=say[id],a=(t-c.t)/4000;if(a>=1){delete say[id];continue}const e=ents[id];if(!e||e.inv===2)continue;
+  const fs=Math.round(Math.max(12,s*.28));g.font=`${fs}px ${FONT}`;
+  if(c.fs!==fs){c.fs=fs;const max=Math.max(130,s*4),L=[''];for(const ch of c.m){const i=L.length-1;if(L[i]&&g.measureText(L[i]+ch).width>max){const k=L[i].lastIndexOf(' ');if(k>0){const rest=L[i].slice(k+1);L[i]=L[i].slice(0,k);L.push(rest+ch)}else L.push(ch)}else L[i]+=ch}
+    c.L=L.length>3?[L[0],L[1],L[2]+'…']:L;c.w=Math.max(...c.L.map(l=>g.measureText(l).width))+16}
+  const x=ox+e.x*s,lh=fs*1.25,h=c.L.length*lh+8,bot=oy+e.y*s-(crown[id]?1.16:.92)*s-(emo[id]?.6*s:0);
+  g.save();g.globalAlpha=Math.min(1,(1-a)*5);rr(x-c.w/2,bot-h,c.w,h,10,'#fff');g.beginPath();g.moveTo(x-6,bot-1);g.lineTo(x+6,bot-1);g.lineTo(x,bot+6);g.fill();
+  g.fillStyle='#0b1d33';g.textAlign='center';g.textBaseline='middle';c.L.forEach((l,i)=>g.fillText(l,x,bot-h+4+lh*(i+.5)));g.restore()}}
 function addChat(id,txt){const r=roster[id]||{n:'?',c:'#fff',b:0},d=document.createElement('div'),b=document.createElement('b');d.className='cl';b.textContent=r.n;b.style.color=colOf(r);d.append(b,document.createTextNode(txt));d.dataset.t=performance.now();clog.append(d);while(clog.children.length>12)clog.firstChild.remove();updLog()}
 $('cb').onclick=()=>chatOpen?closeChat():openChat();$('cs').onclick=sendChat;
 CI.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'){sendChat();e.preventDefault()}else if(e.key==='Escape')closeChat()});
